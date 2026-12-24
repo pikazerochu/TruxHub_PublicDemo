@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow,noarchive"><meta name="referrer" content="no-referrer">
+<title>Private preview</title>
+<style>
+*{box-sizing:border-box}html{color-scheme:dark}
+body{margin:0;min-height:100vh;min-height:100svh;display:grid;place-items:center;padding:24px;background:#080D12;color:#fff;font:16px/1.5 system-ui,"Segoe UI",Arial,sans-serif}
+form{width:100%;max-width:340px}h1{margin:0 0 6px;font-size:24px}p{margin:0 0 20px;color:#AEB6BF}
+label{display:block;margin-bottom:6px;font-size:14px}
+input,button{width:100%;height:48px;border-radius:8px;font:inherit}
+input{padding:0 14px;border:1px solid #56626D;background:#111920;color:#fff}
+button{margin-top:12px;border:0;background:#FFDE48;color:#080D12;font-weight:700;cursor:pointer}button:disabled{opacity:.6;cursor:default}
+:focus-visible{outline:2px solid #FFDE48;outline-offset:2px}#msg{min-height:24px;margin:12px 0 0;font-size:14px;color:#fff}
+</style></head><body>
+<form id="f"><h1>Private preview</h1><p>Enter the password you were given.</p>
+<label for="p">Password</label><input id="p" type="password" autocomplete="current-password" autocapitalize="off" spellcheck="false" required autofocus>
+<button id="b">Open</button><p id="msg" role="status"></p></form>
+<script>
+(()=>{
+/* data.bin: 4 bytes PBKDF2 rounds, 16 bytes salt, 12 bytes nonce, then AES-256-GCM ciphertext and tag */
+const $=i=>document.getElementById(i),KEY='preview-key:'+location.pathname,say=t=>$('msg').textContent=t;
+const hex=b=>[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join(''),unhex=s=>Uint8Array.from(s.match(/../g)||[],x=>parseInt(x,16));
+let data;const get=()=>data??=fetch('data.bin',{cache:'no-cache'}).then(r=>{if(!r.ok)throw Error(r.status);return r.arrayBuffer()}).catch(e=>{data=null;throw e});
+const derive=async(pw,buf)=>{const base=await crypto.subtle.importKey('raw',new TextEncoder().encode(pw.normalize('NFC')),'PBKDF2',false,['deriveBits']);
+ return crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:buf.slice(4,20),iterations:new DataView(buf).getUint32(0)},base,256)};
+const decrypt=async(raw,buf)=>crypto.subtle.decrypt({name:'AES-GCM',iv:buf.slice(20,32)},await crypto.subtle.importKey('raw',raw,'AES-GCM',false,['decrypt']),buf.slice(32));
+/* the plain bundle: 4 bytes header length, JSON header, then the files one after another. {{name}} inside a text stands for that file's address */
+const open=plain=>{const n=new DataView(plain).getUint32(0),head=JSON.parse(new TextDecoder().decode(new Uint8Array(plain,4,n))),url={};let at=4+n,html='';
+ for(const f of head){let body=new Uint8Array(plain,at,f.size);at+=f.size;
+  if(f.text){body=new TextDecoder().decode(body).replace(/\{\{file:([^{}]+)\}\}/g,(_,k)=>url[k]);if(f.name==='index.html'){html=body;continue}}
+  url[f.name]=URL.createObjectURL(new Blob([body],{type:f.type}))}
+ html=html.replace('<head>',()=>`<head><script>window.previewFiles=${JSON.stringify(url)}<\/script>`);
+ document.open();document.write(html);document.close()};
+$('f').addEventListener('submit',async e=>{e.preventDefault();$('b').disabled=true;say('Opening…');
+ let buf;try{buf=await get()}catch{say('Could not load the preview. Check your connection and try again.');$('b').disabled=false;return}
+ let plain;try{const raw=await derive($('p').value.trim(),buf);plain=await decrypt(raw,buf);try{sessionStorage.setItem(KEY,hex(raw))}catch{}}
+ catch{say('That password is not correct.');$('b').disabled=false;$('p').select();return}
+ open(plain)});
+/* a refresh in the same tab does not ask again */
+(async()=>{let k;try{k=sessionStorage.getItem(KEY)}catch{}if(!k){get().catch(()=>{});return}
+ $('f').hidden=true;try{const buf=await get();open(await decrypt(unhex(k),buf))}catch{try{sessionStorage.removeItem(KEY)}catch{}$('f').hidden=false;$('p').focus()}})();
+})()</script></body></html>
